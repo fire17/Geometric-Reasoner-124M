@@ -92,11 +92,25 @@ jobs:
           mkdir -p android-app/android/app/src/main/assets/model
           cp art-int8/{blocks_int8.onnx,readout_int8.onnx,tok_emb_f16.bin,pos_emb_f32.bin,model_meta.json} \
              android-app/android/app/src/main/assets/model/
+      - name: Stable signing key (so updates install over the old app)
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 not set; APK will be debug-signed (updates need uninstall)"
+          fi
       - name: assembleRelease (arm64-v8a, -x lint -x test)
         working-directory: android-app/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           ./gradlew --build-cache assembleRelease -x lint -x test \
             -Pabi=arm64-v8a -PversionCode=${{ github.run_number }} -PversionName=0.2.${{ github.run_number }}
+          rm -f "$RUNNER_TEMP/release.jks"
       - name: APK size + sha256
         id: apk
         run: |
