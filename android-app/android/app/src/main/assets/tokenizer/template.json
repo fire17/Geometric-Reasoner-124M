@@ -1,0 +1,17 @@
+{
+  "base_vocab": 50257,
+  "n_vocab": 50260,
+  "eos_id": 50256,
+  "pad_id": 50256,
+  "start_latent_id": 50257,
+  "latent_id": 50258,
+  "end_latent_id": 50259,
+  "hash_id": 21017,
+  "space_id": 220,
+  "true_id": 17821,
+  "false_id": 25101,
+  "n_latent": 4,
+  "max_total_len": 1024,
+  "pretokenize_regex": "'(?:[sdmt]|ll|ve|re)| ?\\p{L}++| ?\\p{N}++| ?[^\\s\\p{L}\\p{N}]++|\\s++$|\\s+(?!\\S)|\\s",
+  "layout": "encode_ordinary(question + '\\n') + [start_latent] + [latent]*4 + [end_latent] + [21017 '###'] + [220 ' ']; latent_positions = [q+1..q+4]; answer_position = len-1 (the ' ' slot); question is truncated to 1024-8 tokens"
+}

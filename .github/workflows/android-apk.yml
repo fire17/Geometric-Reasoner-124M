@@ -1,0 +1,256 @@
+name: android-apk
+
+# Builds the on-device Android app for the Sophontic Geometric Reasoner 124M.
+#
+#   A  app-shell   Kotlin unit tests (tokenizer golden + rule checker) + shell APK (no model)   -- starts immediately
+#   B  export      weights (sha256-checked, cached) -> ONNX, matrix fp32 | int8                -- starts immediately
+#   C  parity      4 shards x (PyTorch vs ONNX fp32 vs ONNX int8) on the 60-pair smoke set     -- needs B
+#   G  parity-gate merge shards, fail if agreement < threshold                                 -- needs C
+#   D  apk         int8 model into assets, assembleDebug + assembleRelease (debug-key signed)   -- needs A, B, G
+#                  uploads APK artifacts; on push to main also updates release "android-latest" on THIS repo.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android-app/**"
+      - ".github/workflows/android-apk.yml"
+  workflow_dispatch:
+    inputs:
+      min_agree:
+        description: "Min ONNX-vs-PyTorch agreement on the smoke set (0-1)"
+        default: "0.97"
+      publish_release:
+        description: "Update the android-latest release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WEIGHTS_URL: https://github.com/SophonticAI/Geometric-Reasoner-124M/releases/download/v1.0.0/sophontic-reasoner-phase4b-step1000.safetensors
+  WEIGHTS_SHA256: 07ec2e4489b3bfdfaf5aa19e5b39221908ae73eae186ea2b7148fb35c78ce843
+  WEIGHTS_FILE: weights/sophontic-reasoner-phase4b-step1000.safetensors
+  MIN_AGREE: ${{ github.event.inputs.min_agree || '0.97' }}
+  PARITY_SHARDS: 4
+  SMOKE_PROMPTS: 120
+  PIP_REQS: android-app/tools/requirements.txt
+
+jobs:
+  app-shell:
+    name: A · Kotlin tests + shell APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { lfs: false }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests (JVM)
+        working-directory: android-app/android
+        run: ./gradlew --no-daemon testDebugUnitTest
+      - name: Test report
+        if: always()
+        run: |
+          shopt -s nullglob
+          for f in android-app/android/app/build/test-results/testDebugUnitTest/*.xml; do
+            python3 - "$f" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          r = ET.parse(sys.argv[1]).getroot()
+          print(f"{r.get('name')}: tests={r.get('tests')} failures={r.get('failures')} errors={r.get('errors')}")
+          so = r.find('system-out')
+          if so is not None and so.text: print(so.text[:3000])
+          PY
+          done
+      - name: Shell APK (no model bundled)
+        working-directory: android-app/android
+        run: ./gradlew --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shell-apk-no-model
+          path: android-app/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 7
+
+  export:
+    name: B · export ONNX (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        variant: [fp32, int8]
+    steps:
+      - uses: actions/checkout@v4
+        with: { lfs: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: android-app/tools/requirements.txt }
+      - name: Cache weights
+        id: wcache
+        uses: actions/cache@v4
+        with:
+          path: weights
+          key: weights-${{ env.WEIGHTS_SHA256 }}
+      - name: Download weights (public upstream release) + sha256 check
+        if: steps.wcache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p weights
+          curl -fL --retry 5 --retry-delay 5 -o "$WEIGHTS_FILE" "$WEIGHTS_URL"
+      - name: Verify sha256
+        run: echo "$WEIGHTS_SHA256  $WEIGHTS_FILE" | sha256sum -c -
+      - name: Install deps
+        run: pip install -r "$PIP_REQS"
+      - name: Export
+        env:
+          GR_WEIGHTS: ${{ github.workspace }}/weights/sophontic-reasoner-phase4b-step1000.safetensors
+          GR_OUT: ${{ github.workspace }}/art
+        run: python android-app/tools/export_onnx.py --variant ${{ matrix.variant }} --out "$GR_OUT"
+      - name: Sizes
+        run: ls -la art && cat art/model_meta.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: onnx-${{ matrix.variant }}
+          path: art/
+          retention-days: 7
+          compression-level: 0
+
+  parity:
+    name: C · parity shard ${{ matrix.shard }}
+    needs: export
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with: { lfs: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: android-app/tools/requirements.txt }
+      - name: Restore weights
+        id: wcache
+        uses: actions/cache/restore@v4
+        with:
+          path: weights
+          key: weights-${{ env.WEIGHTS_SHA256 }}
+      - name: Download weights if cache missed
+        if: steps.wcache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p weights
+          curl -fL --retry 5 --retry-delay 5 -o "$WEIGHTS_FILE" "$WEIGHTS_URL"
+      - run: echo "$WEIGHTS_SHA256  $WEIGHTS_FILE" | sha256sum -c -
+      - run: pip install -r "$PIP_REQS"
+      - uses: actions/download-artifact@v4
+        with: { name: onnx-fp32, path: art-fp32 }
+      - uses: actions/download-artifact@v4
+        with: { name: onnx-int8, path: art-int8 }
+      - name: Parity shard
+        env:
+          GR_WEIGHTS: ${{ github.workspace }}/weights/sophontic-reasoner-phase4b-step1000.safetensors
+        run: |
+          python android-app/tools/parity.py \
+            --fp32-art art-fp32 --int8-art art-int8 \
+            --shard ${{ matrix.shard }} --shards "$PARITY_SHARDS" \
+            --out-json parity/shard-${{ matrix.shard }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parity-shard-${{ matrix.shard }}
+          path: parity/
+          retention-days: 14
+
+  parity-gate:
+    name: G · parity gate
+    needs: parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { lfs: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install numpy==2.5.5
+      - uses: actions/download-artifact@v4
+        with: { pattern: parity-shard-*, path: parity, merge-multiple: true }
+      - name: Merge + gate
+        run: |
+          python android-app/tools/parity_gate.py parity/shard-*.json \
+            --min-agree "$MIN_AGREE" --expect-prompts "$SMOKE_PROMPTS" --report parity/parity_report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parity-report
+          path: parity/parity_report.json
+          retention-days: 30
+
+  apk:
+    name: D · APK with int8 model
+    needs: [app-shell, export, parity-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { lfs: false }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/download-artifact@v4
+        with: { name: onnx-int8, path: art-int8 }
+      - uses: actions/download-artifact@v4
+        with: { name: parity-report, path: parity }
+      - name: Bundle model into assets
+        run: |
+          mkdir -p android-app/android/app/src/main/assets/model
+          for f in blocks_int8.onnx readout_int8.onnx tok_emb_f16.bin pos_emb_f32.bin model_meta.json; do
+            cp "art-int8/$f" android-app/android/app/src/main/assets/model/
+          done
+          cp parity/parity_report.json android-app/android/app/src/main/assets/model/
+          du -sh android-app/android/app/src/main/assets/model/*
+      - name: Build debug + release (release signed with the debug key)
+        working-directory: android-app/android
+        run: ./gradlew --no-daemon assembleDebug assembleRelease -PversionCode=${{ github.run_number }} -PversionName=0.1.${{ github.run_number }}
+      - name: Collect APKs
+        run: |
+          mkdir -p out
+          cp android-app/android/app/build/outputs/apk/debug/app-debug.apk out/geometric-reasoner-debug.apk
+          cp android-app/android/app/build/outputs/apk/release/app-release.apk out/geometric-reasoner.apk
+          ls -la out
+          sha256sum out/*.apk | tee out/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: geometric-reasoner-apk
+          path: out/
+          retention-days: 30
+          compression-level: 0
+      - name: Update release android-latest (this repo only)
+        if: github.event_name == 'push' || github.event.inputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY' > notes.md
+          import json
+          r = json.load(open("parity/parity_report.json"))
+          n, p = r["prompts"], r["pairs"]
+          print("On-device build of the Sophontic Geometric Reasoner 124M (int8 ONNX, ONNX Runtime Android).")
+          print()
+          print(f"Commit: ${{ github.sha }} · run ${{ github.run_id }}")
+          print()
+          print(f"Parity on the smoke set ({p} pairs / {n} prompts):")
+          print(f"- fp32 ONNX agrees with PyTorch on {r['agree_with_pytorch']['onnx_fp32']}/{n}")
+          print(f"- int8 ONNX agrees with PyTorch on {r['agree_with_pytorch']['onnx_int8']}/{n}")
+          print(f"- strict flips: pytorch {r['strict_flips']['pytorch']}/{p}, fp32 {r['strict_flips']['onnx_fp32']}/{p}, int8 {r['strict_flips']['onnx_int8']}/{p}")
+          print()
+          print("Install geometric-reasoner.apk (sideload; signed with a debug key).")
+          PY
+          if gh release view android-latest >/dev/null 2>&1; then
+            gh release upload android-latest out/geometric-reasoner.apk out/geometric-reasoner-debug.apk out/SHA256SUMS.txt --clobber
+            gh release edit android-latest --notes-file notes.md --target "${{ github.sha }}"
+          else
+            gh release create android-latest out/geometric-reasoner.apk out/geometric-reasoner-debug.apk out/SHA256SUMS.txt \
+              --title "Android app (latest)" --notes-file notes.md --prerelease --target "${{ github.sha }}"
+          fi

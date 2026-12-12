@@ -1,0 +1,22 @@
+# weights + exported models (CI regenerates them; never commit)
+*.safetensors
+*.onnx
+*.onnx.data
+*.bin
+weights/
+build-artifacts/
+android/app/src/main/assets/model/
+# python
+.venv/
+__pycache__/
+*.pyc
+# android / gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.apk
+*.aab
+*.iml
+.DS_Store
