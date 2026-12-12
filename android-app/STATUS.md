@@ -19,6 +19,7 @@
 - Nothing has run on a physical phone yet: on-device latency, memory, STT and TTS are all untested.
 
 ### CI results: run 48950491522 (commit 7135f5c), from real CI logs
+Run 48951317488 (commit 5bda6fd) also passed: all 9 jobs green, and it refreshed the `android-latest` release.
 https://github.com/fire17/Geometric-Reasoner-124M/actions/runs/48950491522
 
 | Job | Result |
@@ -39,4 +40,4 @@ https://github.com/fire17/Geometric-Reasoner-124M/actions/runs/48950491522
 
 - No disagreements. Max |ΔTrue−False margin| between fp32 and int8 is 3.51 logits, and the smallest int8 |margin| is 5.58 logits, so no prediction comes close to flipping.
 - int8 dynamic quantization is per-tensor (not per-channel). No fallback was needed.
-- The rule checker (baseline commit) scored 530/600 = 0.883 on the 300 bundled pairs. Its misses were `If a X is P then it is a Y` and `Things that are both Xs and Ys are …`. Both forms were added in a follow-up commit.
+- The rule checker (baseline commit) scored 530/600 = 0.883 on the 300 bundled pairs. Its misses were `If a X is P then it is a Y` and `Things that are both Xs and Ys are …`. Both forms were added in follow-up commit 5bda6fd. CI run 48951317488 job A then reported RuleCheckerTest 6/6 and **600/600 = 1.000** on the bundled pairs.
