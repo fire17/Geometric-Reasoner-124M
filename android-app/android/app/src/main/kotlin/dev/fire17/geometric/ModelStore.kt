@@ -2,6 +2,7 @@ package dev.fire17.geometric
 
 import android.content.Context
 import dev.fire17.geometric.ml.Gpt2Tokenizer
+import dev.fire17.geometric.ml.LatentGenerator
 import dev.fire17.geometric.ml.OnnxReasoner
 import java.io.File
 
@@ -47,5 +48,12 @@ object ModelStore {
             progress("Loading ONNX sessions…")
             OnnxReasoner(dir, tokenizer(ctx)).also { reasoner = it }
         }
+    }
+
+    @Volatile private var generator: LatentGenerator? = null
+
+    /** Open generation + constrained choice over the same ONNX sessions as [reasoner]. */
+    fun generator(ctx: Context, progress: (String) -> Unit = {}): LatentGenerator = generator ?: synchronized(this) {
+        generator ?: LatentGenerator(reasoner(ctx, progress)).also { generator = it }
     }
 }

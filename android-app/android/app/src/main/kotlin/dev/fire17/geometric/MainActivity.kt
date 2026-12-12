@@ -68,13 +68,14 @@ fun App(speak: (String) -> Unit) {
     var tab by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         TabRow(selectedTabIndex = tab) {
-            listOf("Chat", "Flip Lab", "Tools").forEachIndexed { i, t ->
-                Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
+            listOf("Open Chat", "Chat", "Flip Lab", "Tools").forEachIndexed { i, t ->
+                Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, maxLines = 1) })
             }
         }
         when (tab) {
-            0 -> ChatScreen(speak)
-            1 -> FlipLabScreen()
+            0 -> dev.fire17.geometric.chat.OpenChatScreen()
+            1 -> ChatScreen(speak)
+            2 -> FlipLabScreen()
             else -> ToolsScreen()
         }
     }

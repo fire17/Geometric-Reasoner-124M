@@ -22,7 +22,7 @@ import kotlin.math.exp
  *
  * Mirrors tools/parity.py::OnnxReasoner.run exactly; parity.py is the numeric gate.
  */
-class OnnxReasoner(modelDir: File, private val tok: Gpt2Tokenizer) : AutoCloseable {
+class OnnxReasoner(modelDir: File, private val tok: Gpt2Tokenizer) : AutoCloseable, LatentBackend {
     private val env = OrtEnvironment.getEnvironment()
     private val blocks: OrtSession
     private val readout: OrtSession
@@ -111,6 +111,28 @@ class OnnxReasoner(modelDir: File, private val tok: Gpt2Tokenizer) : AutoCloseab
             nTokens = t,
         )
     }
+
+    // ---- LatentBackend (open generation / constrained choice; see LatentGenerator) ----
+    override val dim: Int get() = d
+    override val maxPositions: Int get() = posEmb.capacity() / d
+
+    override fun embed(tokenId: Int, position: Int, out: FloatArray, off: Int) {
+        val tokBase = tokenId * d
+        val posBase = position * d
+        for (k in 0 until d) out[off + k] = halfToFloat(tokEmb.get(tokBase + k)) + posEmb.get(posBase + k)
+    }
+
+    /** emb may be larger than t*d (LatentGenerator preallocates maxPositions rows); only the first t rows are used. */
+    override fun blocks(emb: FloatArray, t: Int): FloatArray =
+        runBlocks(if (emb.size == t * d) emb else emb.copyOf(t * d), t)
+
+    override fun lmHead(hidden: FloatArray): FloatArray =
+        OnnxTensor.createTensor(env, FloatBuffer.wrap(hidden), longArrayOf(1, d.toLong())).use { x ->
+            readout.run(mapOf("hidden" to x)).use { out ->
+                val buf = (out[0] as OnnxTensor).floatBuffer
+                FloatArray(buf.remaining()).also { buf.get(it) }
+            }
+        }
 
     override fun close() {
         blocks.close(); readout.close()
