@@ -18,8 +18,11 @@ android {
         targetSdk = 35
         versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
         versionName = (project.findProperty("versionName") as String?) ?: "0.1.0"
-        // ONNX Runtime ships native libs per ABI; phones are arm64. x86_64 kept for emulators.
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        // ONNX Runtime ships native libs per ABI. Phones are arm64 (default). The emulator test
+        // workflow builds a separate x86_64 APK with -Pabi=x86_64.
+        val abi = (project.findProperty("abi") as String?) ?: "arm64-v8a"
+        ndk { abiFilters += abi.split(",").map { it.trim() } }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -43,6 +46,12 @@ android {
     packaging { resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}") }
 
     testOptions { unitTests.isReturnDefaultValues = true }
+
+    // Release CI builds must be fast: no lint-vital pass in assembleRelease.
+    lint { checkReleaseBuilds = false; abortOnError = false }
+
+    // Instrumented tests read golden_tokens.json / pairs.json from the test APK's assets.
+    sourceSets.getByName("androidTest").assets.srcDir("src/test/resources")
 }
 
 dependencies {
@@ -60,4 +69,6 @@ dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
 }

@@ -1,0 +1,237 @@
+name: android-tests
+
+# Parallel, NON-BLOCKING checks. The APK build (android-apk.yml) never waits on these.
+#
+#   unit             Kotlin JVM unit tests: golden tokenizer + rule checker.
+#   models           Ensure the fp32/int8 ONNX caches exist (export only on a miss). Same key as the build.
+#   parity           4 shards: PyTorch (upstream) vs ONNX fp32 vs ONNX int8 on the smoke set, then a gate.
+#   android-runtime  x86_64 API 34 emulator: instrumented tests on the REAL Android runtime
+#                    (ICU regex, ONNX Runtime native libs, asset unpacking, one int8 inference).
+#   report-failure   if anything failed: open or update the "CI tests failing" issue.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android-app/**"
+      - ".github/workflows/android-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: android-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WEIGHTS_URL: https://github.com/SophonticAI/Geometric-Reasoner-124M/releases/download/v1.0.0/sophontic-reasoner-phase4b-step1000.safetensors
+  WEIGHTS_SHA256: 07ec2e4489b3bfdfaf5aa19e5b39221908ae73eae186ea2b7148fb35c78ce843
+  WEIGHTS_FILE: weights/sophontic-reasoner-phase4b-step1000.safetensors
+  PIP_REQS: android-app/tools/requirements.txt
+
+jobs:
+  unit:
+    name: Kotlin unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+      - working-directory: android-app/android
+        run: ./gradlew --build-cache testDebugUnitTest
+      - name: Test report
+        if: always()
+        run: |
+          shopt -s nullglob
+          for f in android-app/android/app/build/test-results/testDebugUnitTest/*.xml; do
+            python3 - "$f" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          r = ET.parse(sys.argv[1]).getroot()
+          line = f"{r.get('name')}: tests={r.get('tests')} failures={r.get('failures')} errors={r.get('errors')}"
+          print(line)
+          so = r.find('system-out')
+          if so is not None and so.text: print(so.text[:1500])
+          import os
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("- " + line + "\n")
+          PY
+          done
+
+  models:
+    name: ONNX cache (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        variant: [fp32, int8]
+    outputs:
+      key_prefix: ${{ steps.key.outputs.suffix }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Model cache key (int8 key is identical to android-apk.yml)
+        id: key
+        run: |
+          SUFFIX="${WEIGHTS_SHA256:0:16}-${{ hashFiles('android-app/tools/export_onnx.py', 'android-app/tools/common.py', 'android-app/tools/requirements.txt', 'android-app/android/app/src/main/assets/tokenizer/template.json') }}"
+          echo "suffix=$SUFFIX" >> "$GITHUB_OUTPUT"
+          echo "key=onnx-${{ matrix.variant }}-$SUFFIX" >> "$GITHUB_OUTPUT"
+      - name: Probe cache
+        id: probe
+        uses: actions/cache/restore@v4
+        with:
+          path: art-${{ matrix.variant }}
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - uses: actions/setup-python@v5
+        if: steps.probe.outputs.cache-hit != 'true'
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: android-app/tools/requirements.txt }
+      - name: Restore weights
+        if: steps.probe.outputs.cache-hit != 'true'
+        id: wcache
+        uses: actions/cache@v4
+        with: { path: weights, key: "weights-${{ env.WEIGHTS_SHA256 }}" }
+      - name: Download weights
+        if: steps.probe.outputs.cache-hit != 'true' && steps.wcache.outputs.cache-hit != 'true'
+        run: mkdir -p weights && curl -fL --retry 5 --retry-delay 5 -o "$WEIGHTS_FILE" "$WEIGHTS_URL"
+      - name: Export ${{ matrix.variant }}
+        if: steps.probe.outputs.cache-hit != 'true'
+        env:
+          GR_WEIGHTS: ${{ github.workspace }}/weights/sophontic-reasoner-phase4b-step1000.safetensors
+        run: |
+          echo "$WEIGHTS_SHA256  $WEIGHTS_FILE" | sha256sum -c -
+          pip install -r "$PIP_REQS"
+          python android-app/tools/export_onnx.py --variant ${{ matrix.variant }} --out art-${{ matrix.variant }}
+      - name: Save cache
+        if: steps.probe.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: art-${{ matrix.variant }}
+          key: ${{ steps.key.outputs.key }}
+      - run: echo "- ONNX ${{ matrix.variant }} cache ${{ steps.probe.outputs.cache-hit == 'true' && 'HIT' || 'MISS (exported)' }}" >> "$GITHUB_STEP_SUMMARY"
+
+  parity:
+    name: Parity shard ${{ matrix.shard }}
+    needs: models
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: android-app/tools/requirements.txt }
+      - uses: actions/cache/restore@v4
+        with: { path: art-fp32, key: "onnx-fp32-${{ needs.models.outputs.key_prefix }}", fail-on-cache-miss: true }
+      - uses: actions/cache/restore@v4
+        with: { path: art-int8, key: "onnx-int8-${{ needs.models.outputs.key_prefix }}", fail-on-cache-miss: true }
+      - name: Restore weights
+        id: wcache
+        uses: actions/cache/restore@v4
+        with: { path: weights, key: "weights-${{ env.WEIGHTS_SHA256 }}" }
+      - name: Download weights if cache missed
+        if: steps.wcache.outputs.cache-hit != 'true'
+        run: mkdir -p weights && curl -fL --retry 5 --retry-delay 5 -o "$WEIGHTS_FILE" "$WEIGHTS_URL"
+      - run: echo "$WEIGHTS_SHA256  $WEIGHTS_FILE" | sha256sum -c -
+      - run: pip install -r "$PIP_REQS"
+      - name: Parity shard
+        env:
+          GR_WEIGHTS: ${{ github.workspace }}/weights/sophontic-reasoner-phase4b-step1000.safetensors
+        run: |
+          python android-app/tools/parity.py --fp32-art art-fp32 --int8-art art-int8 \
+            --shard ${{ matrix.shard }} --shards 4 --out-json parity/shard-${{ matrix.shard }}.json
+      - uses: actions/upload-artifact@v4
+        with: { name: "parity-shard-${{ matrix.shard }}", path: parity/, retention-days: 14 }
+
+  parity-gate:
+    name: Parity gate
+    needs: parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install numpy==2.5.5
+      - uses: actions/download-artifact@v4
+        with: { pattern: parity-shard-*, path: parity, merge-multiple: true }
+      - run: |
+          python android-app/tools/parity_gate.py parity/shard-*.json \
+            --min-agree 0.97 --expect-prompts 120 --report parity/parity_report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: parity-report, path: parity/parity_report.json, retention-days: 30 }
+
+  android-runtime:
+    name: Android runtime (emulator x86_64 API 34)
+    needs: models
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with: { path: art-int8, key: "onnx-int8-${{ needs.models.outputs.key_prefix }}", fail-on-cache-miss: true }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Bundle int8 model into assets
+        run: |
+          mkdir -p android-app/android/app/src/main/assets/model
+          cp art-int8/{blocks_int8.onnx,readout_int8.onnx,tok_emb_f16.bin,pos_emb_f32.bin,model_meta.json} \
+             android-app/android/app/src/main/assets/model/
+      - name: Build x86_64 test APKs (this workflow only)
+        working-directory: android-app/android
+        run: ./gradlew --build-cache assembleDebug assembleDebugAndroidTest -x lint -Pabi=x86_64
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Instrumented tests on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          ram-size: 4096M
+          disk-size: 6G
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          working-directory: android-app/android
+          script: |
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell am instrument -w -r dev.fire17.geometric.test/androidx.test.runner.AndroidJUnitRunner | tee ../../instrument.txt
+            adb logcat -d -s DeviceRuntimeTest:I AndroidRuntime:E | tail -40 | tee ../../logcat.txt
+            grep -q "^OK (" ../../instrument.txt
+      - name: Summary
+        if: always()
+        run: |
+          { echo "## Emulator instrumented tests"; echo '```'; tail -30 instrument.txt 2>/dev/null; echo '```'
+            echo '```'; cat logcat.txt 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  report-failure:
+    name: Report failure to issue
+    needs: [unit, models, parity, parity-gate, android-runtime]
+    if: failure()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open or update "CI tests failing"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          FAILED=$(gh api "repos/$REPO/actions/runs/${{ github.run_id }}/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion=="failure") | "- " + .name] | join("\n")')
+          BODY=$(printf 'Run: %s\nCommit: %s\n\nFailed jobs:\n%s\n' "$RUN_URL" "${{ github.sha }}" "$FAILED")
+          NUM=$(gh issue list -R "$REPO" --state open --search 'in:title "CI tests failing"' --json number --jq '.[0].number' 2>/dev/null || true)
+          if [ -n "$NUM" ]; then
+            gh issue comment "$NUM" -R "$REPO" --body "$BODY"
+          elif ! gh issue create -R "$REPO" --title "CI tests failing" --body "$BODY"; then
+            echo "::warning::Could not open an issue (are Issues disabled on this repo?)"
+            printf '## CI tests failing\n%s\n' "$BODY" >> "$GITHUB_STEP_SUMMARY"
+          fi

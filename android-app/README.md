@@ -57,15 +57,17 @@ android-app/
 .github/workflows/android-apk.yml
 ```
 
-## CI (`.github/workflows/android-apk.yml`)
+## CI: two independent workflows
 
-The workflow runs as parallel jobs:
+**`android-apk.yml` (fast build, nothing blocks it).** It restores the int8 model from `actions/cache`. The key is the weights sha256 plus the hash of the export tooling and tokenizer template. Only on a cache miss does it download the weights (sha256-checked) and export int8. It then runs a single `assembleRelease` for arm64-v8a, debug-key signed, with `-x lint -x test` and the Gradle build/configuration cache. It writes the APK size and sha256 to the job summary and updates the **`android-latest`** release.
 
-- **A**: Kotlin unit tests + a shell APK. Needs no model and starts immediately.
-- **B**: matrix `fp32 | int8`. Downloads the public upstream weights (`SophonticAI/Geometric-Reasoner-124M` v1.0.0), checks sha256 `07ec2e44…`, caches them keyed on the sha, exports ONNX, and uploads it as an artifact.
-- **C**: 4 parity shards over the 60-pair / 120-prompt smoke set (one pair per level×family cell).
-- **G**: merges the shards and fails if fp32 or int8 agreement with PyTorch is below `MIN_AGREE` (0.97).
-- **D**: needs A, B and G. Bundles the int8 model into assets and runs `assembleDebug` + `assembleRelease` (signed with the debug key). It uploads the APK artifact and, on push to `main`, updates the **`android-latest`** release on this repo.
+**`android-tests.yml` (parallel, non-blocking).** It runs:
+- Kotlin unit tests.
+- The ONNX caches (same key; export on a miss).
+- 4 parity shards (PyTorch vs ONNX fp32 vs int8) plus a gate.
+- **android-runtime**: an x86_64 API 34 emulator runs instrumented tests on the real Android runtime. They check the tokenizer against `golden_tokens.json` under ICU regex and run int8 inference on one original/perturbed pair. This catches Android-only failures such as the `UNICODE_CHARACTER_CLASS` crash. The x86_64 APK is built only here (`-Pabi=x86_64`).
+
+On any failure a final job opens or comments on the issue "CI tests failing".
 
 ## Local use
 
