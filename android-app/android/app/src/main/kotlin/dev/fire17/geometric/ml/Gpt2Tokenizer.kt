@@ -67,9 +67,15 @@ class Gpt2Tokenizer(
             trueId = i("true_id"), falseId = i("false_id"), nLatent = i("n_latent"),
             maxTotalLen = i("max_total_len"),
         )
-        // tiktoken's gpt2 pat_str; UNICODE_CHARACTER_CLASS makes \s match like Python `regex`.
+        // tiktoken's gpt2 pat_str. On the desktop JVM, UNICODE_CHARACTER_CLASS makes \s match like
+        // Python `regex`. Android's ICU engine rejects that flag ("UNICODE_CHARACTER_CLASS flag not
+        // supported") but its \s / \p{L} / \p{N} are Unicode-aware by default, so compile without it there.
         val pat = t["pretokenize_regex"]!!.jsonPrimitive.content
-        pattern = Pattern.compile(pat, Pattern.UNICODE_CHARACTER_CLASS)
+        pattern = try {
+            Pattern.compile(pat, Pattern.UNICODE_CHARACTER_CLASS)
+        } catch (e: IllegalArgumentException) {
+            Pattern.compile(pat)
+        }
     }
 
     /** tiktoken encode_ordinary: specials are NOT recognised in user text. */
