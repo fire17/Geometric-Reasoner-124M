@@ -6,7 +6,8 @@ package dev.fire17.geometric.tools
  * Handles sentences like:
  *   "Vorks are nurks." "Every vork is a bork." "Each vork is a zirk." "Nurks are not opaque."
  *   "Every hot fompus is a dempus."  (adjective-restricted subject)
- *   "Every thing that is both a frork and a nurk is not blue."  (intersection; more specific wins)
+ *   "Every thing that is both a frork and a nurk is not blue." / "Things that are both Xs and Ys are Z."
+ *   "If a jurk is large then it is a merk."  (conditional on a property)
  *   "Sam is a vork."  "Sam is opaque."
  *   "Splorks are older than rerks."  (class relation, transitive)
  *   query: "True or false: Sam is (not) opaque." / "...: Max is older than Wren."
@@ -42,6 +43,8 @@ object RuleChecker {
     }
 
     private val reBoth = Regex("""^(?:every|each) thing that is both an? (\w+) and an? (\w+) is (not )?(?:an? )?(\w+)$""", RegexOption.IGNORE_CASE)
+    private val reIfThen = Regex("""^if an? (\w+) is (\w+) then it is (not )?(?:an? )?(\w+)$""", RegexOption.IGNORE_CASE)
+    private val reThingsBoth = Regex("""^things that are both (\w+) and (\w+) are (not )?(\w+)$""", RegexOption.IGNORE_CASE)
     private val reEvery = Regex("""^(?:every|each) (?:(\w+) )?(\w+) is (not )?(?:an? )?(\w+)$""", RegexOption.IGNORE_CASE)
     private val rePlural = Regex("""^(\w+) are (not )?(\w+)$""", RegexOption.IGNORE_CASE)
     private val reRelPlural = Regex("""^(\w+) are (\w+ than) (\w+)$""", RegexOption.IGNORE_CASE)
@@ -63,6 +66,18 @@ object RuleChecker {
             val qi = p.lowercase().indexOf("true or false:")
             if (qi >= 0) { query = p.substring(qi + "true or false:".length).trim(); continue }
             var m = reBoth.matchEntire(p)
+            if (m != null) {
+                rules += Implication(listOf(singular(m.groupValues[1]), singular(m.groupValues[2])),
+                    Lit(singular(m.groupValues[4]), m.groupValues[3].isNotBlank()), s)
+                parsed++; continue
+            }
+            m = reIfThen.matchEntire(p)
+            if (m != null) {
+                rules += Implication(listOf(singular(m.groupValues[1]), m.groupValues[2].lowercase()),
+                    Lit(singular(m.groupValues[4]), m.groupValues[3].isNotBlank()), s)
+                parsed++; continue
+            }
+            m = reThingsBoth.matchEntire(p)
             if (m != null) {
                 rules += Implication(listOf(singular(m.groupValues[1]), singular(m.groupValues[2])),
                     Lit(singular(m.groupValues[4]), m.groupValues[3].isNotBlank()), s)

@@ -32,6 +32,13 @@ class RuleCheckerTest {
         assertEquals("False", a.answer)
     }
 
+    @Test fun ifThenAndThingsBoth() {
+        val v = RuleChecker.check("Every jurk is large. If a jurk is large then it is a merk. Each merk is a furk. Every furk is angry. Sam is a jurk. True or false: Sam is angry.")
+        assertEquals("True", v.answer)
+        val w = RuleChecker.check("Every sirk is a sork. Sorks are opaque. Every hork is a vork. Vorks are not opaque. Things that are both sorks and vorks are not opaque. Sally is a sirk. Sally is a hork. True or false: Sally is opaque.")
+        assertEquals("False", w.answer)
+    }
+
     @Test fun relational() {
         val v = RuleChecker.check(
             "Impuses are heavier than vimpuses. Yimpuses are heavier than impuses. Polly is a yimpus. Alex is a vimpus. " +
@@ -57,6 +64,6 @@ class RuleCheckerTest {
         val acc = correct.toDouble() / total
         println("RuleChecker benchmark-sample accuracy: $correct/$total = ${"%.3f".format(acc)}")
         misses.forEach { println("  miss: $it") }
-        assertTrue("accuracy $acc below floor", acc >= 0.60)
+        assertTrue("accuracy $acc below floor", acc >= 0.85)
     }
 }

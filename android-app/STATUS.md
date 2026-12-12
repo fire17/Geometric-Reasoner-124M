@@ -8,10 +8,35 @@
 - lm_head is **untied** from the token embedding (max |Δ| = 0.155), so it is exported as its own graph.
 - `tools/golden_tokens.py` ran: it rebuilt `vocab.json` (50257) + `merges.txt` (50000) from tiktoken's gpt2 ranks. A pure-Python BPE over the exported files matched tiktoken on **420/420** prompts (0 mismatches). It also wrote `golden_tokens.json` (20 prompts).
 
+### Downloads (fork release `android-latest`, produced by CI)
+- https://github.com/fire17/Geometric-Reasoner-124M/releases/download/android-latest/geometric-reasoner.apk (release build signed with the debug key, 295 MB)
+- https://github.com/fire17/Geometric-Reasoner-124M/releases/download/android-latest/geometric-reasoner-debug.apk (298 MB)
+- The APK is larger than the ~205 MB of model files because ONNX Runtime native libraries for arm64-v8a and x86_64 are added on top. Dropping x86_64 would shrink it.
+
 ### Not verified locally (by instruction: CI is the source of truth)
 - Parity (PyTorch vs ONNX fp32 vs ONNX int8): the local run was stopped when the plan moved to CI. See the CI parity-gate job for the numbers.
 - The Kotlin unit tests and the APK build were not run locally. CI job A runs the tests and CI job D builds the APK.
 - Nothing has run on a physical phone yet: on-device latency, memory, STT and TTS are all untested.
 
-### CI results
-(filled in from real CI logs below)
+### CI results: run 48950491522 (commit 7135f5c), from real CI logs
+https://github.com/fire17/Geometric-Reasoner-124M/actions/runs/48950491522
+
+| Job | Result |
+|---|---|
+| A · Kotlin tests + shell APK | ✅ success. RuleCheckerTest 5/5 and TokenizerGoldenTest 3/3 pass: the Kotlin BPE matches all 20 golden prompts token for token. BUILD SUCCESSFUL |
+| B · export ONNX fp32 / int8 | ✅ success (both) |
+| C · parity shards 0-3 | ✅ success (all 4) |
+| G · parity gate | ✅ success: worst agreement 1.000 ≥ 0.97 |
+| D · APK with int8 model | ✅ assembleDebug + assembleRelease; the APKs were uploaded as artifacts and attached to release `android-latest` |
+
+**Parity on the smoke set** (first pair of every level×family cell: 60 pairs / 120 prompts):
+
+| path | agrees with PyTorch | gold accuracy | strict flips |
+|---|---|---|---|
+| PyTorch (upstream adapter) | – | 120/120 | 60/60 |
+| ONNX fp32 | 120/120 | 120/120 | 60/60 |
+| ONNX int8 (+ fp16 token table) | 120/120 | 120/120 | 60/60 |
+
+- No disagreements. Max |ΔTrue−False margin| between fp32 and int8 is 3.51 logits, and the smallest int8 |margin| is 5.58 logits, so no prediction comes close to flipping.
+- int8 dynamic quantization is per-tensor (not per-channel). No fallback was needed.
+- The rule checker (baseline commit) scored 530/600 = 0.883 on the 300 bundled pairs. Its misses were `If a X is P then it is a Y` and `Things that are both Xs and Ys are …`. Both forms were added in a follow-up commit.
