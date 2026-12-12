@@ -41,3 +41,12 @@ https://github.com/fire17/Geometric-Reasoner-124M/actions/runs/48950491522
 - No disagreements. Max |ΔTrue−False margin| between fp32 and int8 is 3.51 logits, and the smallest int8 |margin| is 5.58 logits, so no prediction comes close to flipping.
 - int8 dynamic quantization is per-tensor (not per-channel). No fallback was needed.
 - The rule checker (baseline commit) scored 530/600 = 0.883 on the 300 bundled pairs. Its misses were `If a X is P then it is a Y` and `Things that are both Xs and Ys are …`. Both forms were added in follow-up commit 5bda6fd. CI run 48951317488 job A then reported RuleCheckerTest 6/6 and **600/600 = 1.000** on the bundled pairs.
+
+## 2026-12-12: CI split (commit 2e487af)
+- **android-apk.yml** (fast build): the cold run 48952823374 took 2m32s, with a cache miss that exported int8 in 39s. The warm run 48953164735 took **67s** end to end: cache hit, export skipped, 22s assembleRelease with Gradle FROM-CACHE tasks. Both passed.
+- APK: arm64-v8a only, **250,225,487 bytes** (was 295 MB with x86_64), sha256 `67a61e753e1d9efcbe76e698894dec85b9151d3a6e7c1e9609f3700e3edaf4fb`. It is on release `android-latest` (target 2e487af, which includes the ICU fix 3277ff4).
+- **android-tests.yml** run 48952823360 (6m31s, non-blocking), all green:
+  - Unit tests: RuleCheckerTest 6/6 (600/600 on the bundled pairs) and TokenizerGoldenTest 3/3.
+  - Parity: fp32 and int8 each agree with PyTorch on 120/120; strict flips are 60/60 for all three paths.
+  - **Emulator (x86_64, API 34)**: instrumented `OK (2 tests)`. The tokenizer matches all 20 golden prompts on the real Android ICU runtime. One int8 inference gave orig=True (p=0.996, 3.2 s cold) and pert=False (p=0.997, 1.3 s).
+  - report-failure was skipped because nothing failed. Issues are disabled on the fork, so on a failure that job falls back to the job summary.
